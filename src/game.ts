@@ -5,6 +5,7 @@ import {
   type BirdCustom,
   type BirdId,
   type Loadout,
+  type PowerUpId,
   type WorldId,
 } from './catalog';
 
@@ -16,11 +17,16 @@ export const READY_DURATION = 1.5, HIT_STOP_DURATION = 0.12, SHAKE_DURATION = 0.
 
 export type Mode = 'home' | 'ready' | 'playing' | 'paused' | 'dying' | 'over';
 export type Pipe = { x: number; top: number; passed: boolean };
+export type Coin = { x: number; y: number; collected: boolean };
 export type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; r: number };
 export type Game = {
   y: number;
   velocity: number;
   pipes: Pipe[];
+  coins: Coin[];
+  coinsCollected: number;
+  shieldActive: boolean;
+  activePowerUp: { id: PowerUpId; remaining: number } | null;
   score: number;
   elapsed: number;
   spawn: number;
@@ -39,6 +45,10 @@ export function fresh(): Game {
     y: 285,
     velocity: 0,
     pipes: [],
+    coins: [],
+    coinsCollected: 0,
+    shieldActive: false,
+    activePowerUp: null,
     score: 0,
     elapsed: 0,
     spawn: 0.75,
@@ -117,7 +127,14 @@ export function stepParticles(g: Game, dt: number) {
   g.particles = g.particles.filter(pt => pt.life > 0);
 }
 
-export function step(g: Game, dt: number): { scored: boolean; hit: boolean } {
+export function step(g: Game, rawDt: number): { scored: boolean; hit: boolean; coin: boolean; shieldBroken: boolean } {
+  const slowFactor = g.activePowerUp?.id === 'slow' ? 0.65 : 1;
+  const dt = rawDt * slowFactor;
+  if (g.activePowerUp) {
+    g.activePowerUp.remaining -= rawDt;
+    if (g.activePowerUp.remaining <= 0) g.activePowerUp = null;
+  }
+
   g.elapsed += dt;
   g.groundOffset = (g.groundOffset + PIPE_SPEED * dt) % 24;
   g.velocity += GRAVITY * dt;
@@ -126,7 +143,15 @@ export function step(g: Game, dt: number): { scored: boolean; hit: boolean } {
   if (g.spawn <= 0) {
     const top = nextPipeTop(g.lastTop);
     g.lastTop = top;
-    g.pipes.push({ x: W + 5, top, passed: false });
+    const x = W + 5;
+    g.pipes.push({ x, top, passed: false });
+    if (Math.random() < 0.6) {
+      g.coins.push({
+        x: x + PIPE_W / 2,
+        y: top + GAP / 2 + (Math.random() - 0.5) * 32,
+        collected: false,
+      });
+    }
     g.spawn += 1.65;
   }
   let scored = false;
@@ -134,13 +159,36 @@ export function step(g: Game, dt: number): { scored: boolean; hit: boolean } {
     p.x -= PIPE_SPEED * dt;
     if (!p.passed && p.x + PIPE_W < BIRD_X - R) {
       p.passed = true;
-      g.score++;
+      g.score += g.activePowerUp?.id === 'boost' ? 2 : 1;
       scored = true;
       spawnScoreParticles(g, BIRD_X + 12, g.y);
     }
   }
   g.pipes = g.pipes.filter(p => p.x + PIPE_W > 0);
-  stepParticles(g, dt);
+
+  let coin = false;
+  const magnetOn = g.activePowerUp?.id === 'magnet';
+  for (const cn of g.coins) {
+    cn.x -= PIPE_SPEED * dt;
+    if (!cn.collected) {
+      const dx = BIRD_X - cn.x;
+      const dy = g.y - cn.y;
+      const dist = Math.hypot(dx, dy);
+      if (magnetOn && dist < 130 && dist > 1) {
+        cn.x += (dx / dist) * 240 * rawDt;
+        cn.y += (dy / dist) * 240 * rawDt;
+      }
+      if (dist < R + 12) {
+        cn.collected = true;
+        g.coinsCollected++;
+        coin = true;
+        spawnScoreParticles(g, cn.x, cn.y);
+      }
+    }
+  }
+  g.coins = g.coins.filter(cn => !cn.collected && cn.x > -24);
+
+  stepParticles(g, rawDt);
 
   const hit =
     g.y - R <= 0 ||
@@ -150,7 +198,15 @@ export function step(g: Game, dt: number): { scored: boolean; hit: boolean } {
         circleRectHit(BIRD_X, g.y, R, p.x, 0, PIPE_W, p.top) ||
         circleRectHit(BIRD_X, g.y, R, p.x, p.top + GAP, PIPE_W, FLOOR - p.top - GAP)
     );
-  return { scored, hit };
+  if (hit && g.shieldActive) {
+    g.shieldActive = false;
+    g.velocity = -260;
+    g.y = Math.max(R + 10, Math.min(FLOOR - R - 10, g.y));
+    g.pipes = g.pipes.filter(p => !(BIRD_X + R + 14 > p.x && BIRD_X - R - 14 < p.x + PIPE_W));
+    spawnScoreParticles(g, BIRD_X, g.y);
+    return { scored, hit: false, coin, shieldBroken: true };
+  }
+  return { scored, hit, coin, shieldBroken: false };
 }
 
 export function stepDying(g: Game, dt: number): boolean {
@@ -401,6 +457,55 @@ function drawBirdModel(
     c.closePath();
     c.fill();
     circle(c, -28, -3 - flapCycle * 2, 3.2, '#ffe066');
+  } else if (birdId === 'parrot') {
+    c.fillStyle = '#ff3864';
+    c.beginPath();
+    c.moveTo(-13, -1);
+    c.lineTo(-32, -4 - flapCycle * 2);
+    c.lineTo(-29, 2);
+    c.lineTo(-13, 4);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#38b6ff';
+    c.beginPath();
+    c.moveTo(-13, 2);
+    c.lineTo(-28, 7 + flapCycle * 2);
+    c.lineTo(-24, 10);
+    c.lineTo(-12, 6);
+    c.closePath();
+    c.fill();
+  } else if (birdId === 'owl') {
+    c.fillStyle = '#4a3b5c';
+    c.beginPath();
+    c.moveTo(-13, -1);
+    c.lineTo(-22, -4);
+    c.lineTo(-20, 5);
+    c.lineTo(-13, 5);
+    c.closePath();
+    c.fill();
+  } else if (birdId === 'penguin') {
+    c.fillStyle = '#1b2a41';
+    c.beginPath();
+    c.moveTo(-13, 2);
+    c.lineTo(-21, 5);
+    c.lineTo(-14, 9);
+    c.closePath();
+    c.fill();
+  } else if (birdId === 'dragon') {
+    c.strokeStyle = '#6a040f';
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(-14, 2);
+    c.quadraticCurveTo(-22, 4 + flapCycle * 2, -29, 0);
+    c.stroke();
+    c.fillStyle = '#faa307';
+    c.beginPath();
+    c.moveTo(-27, 0);
+    c.lineTo(-34, -5);
+    c.lineTo(-31, 0);
+    c.lineTo(-34, 5);
+    c.closePath();
+    c.fill();
   } else {
     c.fillStyle = '#1d6fa5';
     c.beginPath();
@@ -446,6 +551,51 @@ function drawBirdModel(
     c.closePath();
     c.fill();
     circle(c, -16, -20, 2.5, '#ff006e');
+  } else if (birdId === 'parrot') {
+    c.fillStyle = '#ff3864';
+    c.beginPath();
+    c.moveTo(-1, -13);
+    c.lineTo(-6, -22);
+    c.lineTo(2, -15);
+    c.lineTo(5, -21);
+    c.lineTo(7, -13);
+    c.closePath();
+    c.fill();
+  } else if (birdId === 'owl') {
+    c.fillStyle = '#4a3b5c';
+    c.beginPath();
+    c.moveTo(-7, -11);
+    c.lineTo(-11, -21);
+    c.lineTo(-2, -13);
+    c.closePath();
+    c.fill();
+    c.beginPath();
+    c.moveTo(4, -12);
+    c.lineTo(8, -21);
+    c.lineTo(11, -10);
+    c.closePath();
+    c.fill();
+  } else if (birdId === 'penguin') {
+    // Sleek rounded head, tiny feather tuft
+    circle(c, -2, -13, 3, body);
+  } else if (birdId === 'dragon') {
+    c.fillStyle = '#faa307';
+    c.strokeStyle = '#1b2a41';
+    c.lineWidth = 1.4;
+    c.beginPath();
+    c.moveTo(-4, -12);
+    c.lineTo(-13, -24);
+    c.lineTo(-1, -14);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.moveTo(4, -12);
+    c.lineTo(-2, -23);
+    c.lineTo(8, -13);
+    c.closePath();
+    c.fill();
+    c.stroke();
   } else {
     c.fillStyle = '#ffd166';
     c.beginPath();
@@ -857,6 +1007,32 @@ export function draw(c: CanvasRenderingContext2D, g: Game, mode: Mode, loadout: 
     c.fillRect(x - g.groundOffset + 14, FLOOR + 35, 8, 5);
   }
 
+  // Collectible coins
+  for (const cn of g.coins) {
+    if (cn.collected) continue;
+    const pulse = 1 + Math.sin(g.elapsed * 7 + cn.x * 0.05) * 0.08;
+    c.save();
+    c.translate(cn.x, cn.y);
+    c.scale(pulse, pulse);
+    circle(c, 0, 0, 11, '#b86e00');
+    circle(c, 0, 0, 9.2, '#ffd166');
+    circle(c, 0, 0, 6.4, '#ffbe0b');
+    // Embossed star
+    c.fillStyle = '#fff8c4';
+    c.beginPath();
+    c.moveTo(0, -4.5);
+    c.lineTo(1.5, -1.5);
+    c.lineTo(4.5, 0);
+    c.lineTo(1.5, 1.5);
+    c.lineTo(0, 4.5);
+    c.lineTo(-1.5, 1.5);
+    c.lineTo(-4.5, 0);
+    c.lineTo(-1.5, -1.5);
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
   // Score & flap particles
   for (const pt of g.particles) {
     c.globalAlpha = Math.max(0, pt.life / pt.maxLife);
@@ -866,6 +1042,15 @@ export function draw(c: CanvasRenderingContext2D, g: Game, mode: Mode, loadout: 
 
   // Bird character
   drawBird(c, g, mode, loadout);
+
+  // Shield aura
+  if (g.shieldActive && mode === 'playing') {
+    c.strokeStyle = '#72efddcc';
+    c.lineWidth = 3;
+    c.beginPath();
+    c.arc(BIRD_X, g.y, 24 + Math.sin(g.elapsed * 8) * 1.5, 0, Math.PI * 2);
+    c.stroke();
+  }
 
   c.restore();
 }

@@ -1,7 +1,18 @@
-export type BirdId = 'classic' | 'bluejay' | 'ember' | 'robo' | 'phoenix';
+export type BirdId =
+  | 'classic'
+  | 'bluejay'
+  | 'ember'
+  | 'robo'
+  | 'phoenix'
+  | 'parrot'
+  | 'owl'
+  | 'penguin'
+  | 'dragon';
 export type WorldId = 'sky' | 'valley' | 'sunset' | 'frozen';
 export type AccessoryId = 'none' | 'crown' | 'goggles' | 'halo' | 'headband';
-export type Rarity = 'Common' | 'Rare' | 'Epic' | 'Legendary';
+export type Rarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary';
+export type PowerUpId = 'shield' | 'magnet' | 'slow' | 'boost';
+export type BoxId = 'bronze' | 'silver' | 'legendary';
 
 export type BirdCustom = {
   bodyColor: string | null;
@@ -17,19 +28,24 @@ export type Loadout = {
 };
 
 export type PlayerProgress = {
-  version: 2;
+  version: 3;
   bestScore: number;
   gamesPlayed: number;
   totalScore: number;
   coins: number;
+  coinsCollectedTotal: number;
   equippedBird: BirdId;
   selectedWorld: WorldId;
   custom: BirdCustom;
   birdCustoms: Partial<Record<BirdId, BirdCustom>>;
+  purchasedBirds: BirdId[];
   birdsPlayed: BirdId[];
   worldsPlayed: WorldId[];
   claimedMissions: string[];
   claimedAchievements: string[];
+  claimedMilestones: string[];
+  powerUps: Record<PowerUpId, number>;
+  equippedPowerUp: PowerUpId | null;
 };
 
 export type BirdDef = {
@@ -41,7 +57,38 @@ export type BirdDef = {
   defaultWing: string;
   defaultScarf: string;
   unlockLabel: string;
+  coinPrice?: number;
   isUnlocked: (p: PlayerProgress) => boolean;
+};
+
+export type PowerUpDef = {
+  id: PowerUpId;
+  name: string;
+  icon: string;
+  description: string;
+  price: number;
+  duration: number;
+};
+
+export type BoxDef = {
+  id: BoxId;
+  name: string;
+  price: number;
+  description: string;
+  coinChance: number;
+  powerUpChance: number;
+  birdChance: number;
+  coinMin: number;
+  coinMax: number;
+  dupCompensation: number;
+  birdPool: BirdId[];
+};
+
+export type BoxReward = {
+  boxName: string;
+  kind: 'coins' | 'powerup' | 'bird' | 'duplicate';
+  label: string;
+  detail: string;
 };
 
 export type WorldDef = {
@@ -146,6 +193,7 @@ export const BIRDS: BirdDef[] = [
     defaultWing: '#ffb703',
     defaultScarf: '#ffd166',
     unlockLabel: 'Best score 5+',
+    coinPrice: 120,
     isUnlocked: p => p.bestScore >= 5,
   },
   {
@@ -157,6 +205,7 @@ export const BIRDS: BirdDef[] = [
     defaultWing: '#4cc9f0',
     defaultScarf: '#ff595e',
     unlockLabel: 'Best score 10+',
+    coinPrice: 220,
     isUnlocked: p => p.bestScore >= 10,
   },
   {
@@ -168,9 +217,156 @@ export const BIRDS: BirdDef[] = [
     defaultWing: '#ffe066',
     defaultScarf: '#ff006e',
     unlockLabel: 'Total score 30+',
+    coinPrice: 400,
     isUnlocked: p => p.totalScore >= 30,
   },
+  {
+    id: 'parrot',
+    name: 'Tropical Parrot',
+    rarity: 'Uncommon',
+    description: 'Colourful island flyer with a hooked beak and long tail.',
+    defaultBody: '#2ec44d',
+    defaultWing: '#ffbe0b',
+    defaultScarf: '#ff3864',
+    unlockLabel: 'Play 2 games',
+    coinPrice: 80,
+    isUnlocked: p => p.gamesPlayed >= 2,
+  },
+  {
+    id: 'owl',
+    name: 'Mystic Owl',
+    rarity: 'Rare',
+    description: 'Wide-eyed twilight glider with tufted ears.',
+    defaultBody: '#6d597a',
+    defaultWing: '#b56576',
+    defaultScarf: '#eaac8b',
+    unlockLabel: 'Play 4 games',
+    coinPrice: 140,
+    isUnlocked: p => p.gamesPlayed >= 4,
+  },
+  {
+    id: 'penguin',
+    name: 'Frost Penguin',
+    rarity: 'Rare',
+    description: 'Chilly flipper-winged racer built for crisp skies.',
+    defaultBody: '#264653',
+    defaultWing: '#4ea8de',
+    defaultScarf: '#e63946',
+    unlockLabel: 'Total score 15+',
+    coinPrice: 160,
+    isUnlocked: p => p.totalScore >= 15,
+  },
+  {
+    id: 'dragon',
+    name: 'Dragon Bird',
+    rarity: 'Legendary',
+    description: 'Horned sky legend with spiked wings and spade tail.',
+    defaultBody: '#9d0208',
+    defaultWing: '#e85d04',
+    defaultScarf: '#faa307',
+    unlockLabel: 'Best score 15+',
+    coinPrice: 350,
+    isUnlocked: p => p.bestScore >= 15,
+  },
 ];
+
+export const POWERUPS: PowerUpDef[] = [
+  { id: 'shield', name: 'Shield', icon: '🛡', description: 'Absorbs one collision.', price: 40, duration: 0 },
+  { id: 'magnet', name: 'Coin Magnet', icon: '🧲', description: 'Attracts nearby coins for 8s.', price: 35, duration: 8 },
+  { id: 'slow', name: 'Slow Motion', icon: '⏱', description: 'Slows the sky for 6s.', price: 45, duration: 6 },
+  { id: 'boost', name: 'Score Booster', icon: '✦', description: 'Double score for 8s.', price: 50, duration: 8 },
+];
+
+export const MYSTERY_BOXES: BoxDef[] = [
+  {
+    id: 'bronze',
+    name: 'Bronze Box',
+    price: 30,
+    description: 'Starter crate with coins, power-ups or a bird.',
+    coinChance: 65,
+    powerUpChance: 25,
+    birdChance: 10,
+    coinMin: 15,
+    coinMax: 45,
+    dupCompensation: 35,
+    birdPool: ['parrot', 'owl'],
+  },
+  {
+    id: 'silver',
+    name: 'Silver Box',
+    price: 75,
+    description: 'Balanced crate with higher bird & power-up odds.',
+    coinChance: 45,
+    powerUpChance: 35,
+    birdChance: 20,
+    coinMin: 40,
+    coinMax: 100,
+    dupCompensation: 75,
+    birdPool: ['owl', 'penguin', 'ember'],
+  },
+  {
+    id: 'legendary',
+    name: 'Legendary Box',
+    price: 160,
+    description: 'Premium crate with the best odds for rare birds.',
+    coinChance: 25,
+    powerUpChance: 30,
+    birdChance: 45,
+    coinMin: 90,
+    coinMax: 220,
+    dupCompensation: 150,
+    birdPool: ['ember', 'robo', 'dragon', 'phoenix'],
+  },
+];
+
+export const MILESTONES: AchievementDef[] = [
+  {
+    id: 'ms-coins-10',
+    title: 'First Collection',
+    description: 'Collect 10 coins in gameplay.',
+    reward: 15,
+    progress: p => ({ current: Math.min(10, p.coinsCollectedTotal), target: 10 }),
+  },
+  {
+    id: 'ms-score-10',
+    title: 'Skilled Flyer',
+    description: 'Reach score 10 in one run.',
+    reward: 25,
+    progress: p => ({ current: Math.min(10, p.bestScore), target: 10 }),
+  },
+  {
+    id: 'ms-score-25',
+    title: 'Expert Flyer',
+    description: 'Reach score 25 in one run.',
+    reward: 50,
+    progress: p => ({ current: Math.min(25, p.bestScore), target: 25 }),
+  },
+  {
+    id: 'ms-games-10',
+    title: 'Regular Player',
+    description: 'Complete 10 games.',
+    reward: 30,
+    progress: p => ({ current: Math.min(10, p.gamesPlayed), target: 10 }),
+  },
+  {
+    id: 'ms-coins-50',
+    title: 'Treasure Hunter',
+    description: 'Collect 50 coins in gameplay.',
+    reward: 60,
+    progress: p => ({ current: Math.min(50, p.coinsCollectedTotal), target: 50 }),
+  },
+  {
+    id: 'ms-birds-5',
+    title: 'Character Collector',
+    description: 'Unlock 5 different birds.',
+    reward: 75,
+    progress: p => ({ current: Math.min(5, BIRDS.filter(b => isBirdOwned(p, b)).length), target: 5 }),
+  },
+];
+
+export function isBirdOwned(p: PlayerProgress, b: BirdDef): boolean {
+  return p.purchasedBirds.includes(b.id) || b.isUnlocked(p);
+}
 
 export const WORLDS: WorldDef[] = [
   {
@@ -290,9 +486,14 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   },
 ];
 
+function safeInt(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
 export function calculateRunCoins(score: number): number {
-  const safeScore = Math.max(0, Math.floor(score));
-  return Math.max(1, safeScore * 2 + (safeScore >= 5 ? 5 : 0));
+  const safeScore = safeInt(score);
+  return Math.max(1, Math.min(100000, safeScore * 2 + (safeScore >= 5 ? 5 : 0)));
 }
 
 const PROGRESS_KEY = 'fv-progress-v1';
@@ -315,19 +516,24 @@ export function getWorldDef(id: WorldId): WorldDef {
 
 export function defaultProgress(legacyBest = 0): PlayerProgress {
   return {
-    version: 2,
+    version: 3,
     bestScore: Math.max(0, legacyBest),
     gamesPlayed: 0,
     totalScore: 0,
     coins: 0,
+    coinsCollectedTotal: 0,
     equippedBird: 'classic',
     selectedWorld: 'sky',
     custom: { ...DEFAULT_CUSTOM },
     birdCustoms: {},
+    purchasedBirds: [],
     birdsPlayed: [],
     worldsPlayed: [],
     claimedMissions: [],
     claimedAchievements: [],
+    claimedMilestones: [],
+    powerUps: { shield: 0, magnet: 0, slow: 0, boost: 0 },
+    equippedPowerUp: null,
   };
 }
 
@@ -349,9 +555,9 @@ export function loadProgress(): PlayerProgress {
   if (!raw) return defaultProgress(legacyBest);
   try {
     const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
-    const bestScore = Math.max(legacyBest, Math.max(0, Number(parsed.bestScore) || 0));
-    const gamesPlayed = Math.max(0, Number(parsed.gamesPlayed) || 0);
-    const totalScore = Math.max(0, Number(parsed.totalScore) || 0);
+    const bestScore = Math.max(legacyBest, safeInt(parsed.bestScore));
+    const gamesPlayed = safeInt(parsed.gamesPlayed);
+    const totalScore = safeInt(parsed.totalScore);
     const birdId = BIRDS.some(b => b.id === parsed.equippedBird) ? (parsed.equippedBird as BirdId) : 'classic';
     const worldId = WORLDS.some(w => w.id === parsed.selectedWorld) ? (parsed.selectedWorld as WorldId) : 'sky';
     const legacyCustom = sanitizeCustom(parsed.custom);
@@ -371,27 +577,48 @@ export function loadProgress(): PlayerProgress {
       ? parsed.worldsPlayed.filter((id): id is WorldId => WORLDS.some(w => w.id === id))
       : [];
     const claimedMissions = Array.isArray(parsed.claimedMissions)
-      ? parsed.claimedMissions.filter((id): id is string => typeof id === 'string')
+      ? parsed.claimedMissions.filter((id): id is string => MISSIONS.some(m => m.id === id))
       : [];
     const claimedAchievements = Array.isArray(parsed.claimedAchievements)
-      ? parsed.claimedAchievements.filter((id): id is string => typeof id === 'string')
+      ? parsed.claimedAchievements.filter((id): id is string => ACHIEVEMENTS.some(a => a.id === id))
       : [];
+    const claimedMilestones = Array.isArray(parsed.claimedMilestones)
+      ? parsed.claimedMilestones.filter((id): id is string => MILESTONES.some(m => m.id === id))
+      : [];
+    const purchasedBirds = Array.isArray(parsed.purchasedBirds)
+      ? parsed.purchasedBirds.filter((id): id is BirdId => BIRDS.some(b => b.id === id))
+      : [];
+    const rawPU = (parsed.powerUps && typeof parsed.powerUps === 'object' ? parsed.powerUps : {}) as Partial<Record<PowerUpId, unknown>>;
+    const powerUps: Record<PowerUpId, number> = {
+      shield: safeInt(rawPU.shield),
+      magnet: safeInt(rawPU.magnet),
+      slow: safeInt(rawPU.slow),
+      boost: safeInt(rawPU.boost),
+    };
+    const eqPU = POWERUPS.some(pu => pu.id === parsed.equippedPowerUp) && powerUps[parsed.equippedPowerUp as PowerUpId] > 0
+      ? (parsed.equippedPowerUp as PowerUpId)
+      : null;
     const p: PlayerProgress = {
-      version: 2,
+      version: 3,
       bestScore,
       gamesPlayed,
       totalScore,
-      coins: Math.max(0, Number(parsed.coins) || 0),
+      coins: safeInt(parsed.coins),
+      coinsCollectedTotal: safeInt(parsed.coinsCollectedTotal),
       equippedBird: birdId,
       selectedWorld: worldId,
       custom: birdCustoms[birdId] ?? { ...DEFAULT_CUSTOM },
       birdCustoms,
+      purchasedBirds: Array.from(new Set(purchasedBirds)),
       birdsPlayed: Array.from(new Set(birdsPlayed)),
       worldsPlayed: Array.from(new Set(worldsPlayed)),
       claimedMissions: Array.from(new Set(claimedMissions)),
       claimedAchievements: Array.from(new Set(claimedAchievements)),
+      claimedMilestones: Array.from(new Set(claimedMilestones)),
+      powerUps,
+      equippedPowerUp: eqPU,
     };
-    if (!getBirdDef(p.equippedBird).isUnlocked(p)) p.equippedBird = 'classic';
+    if (!isBirdOwned(p, getBirdDef(p.equippedBird))) p.equippedBird = 'classic';
     if (!getWorldDef(p.selectedWorld).isUnlocked(p)) p.selectedWorld = 'sky';
     p.custom = p.birdCustoms[p.equippedBird] ?? { ...DEFAULT_CUSTOM };
     return p;

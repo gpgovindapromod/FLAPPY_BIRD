@@ -6,7 +6,10 @@ import {
   BIRDS,
   BODY_COLORS,
   DEFAULT_CUSTOM,
+  MILESTONES,
   MISSIONS,
+  MYSTERY_BOXES,
+  POWERUPS,
   SCARF_COLORS,
   WING_COLORS,
   WORLDS,
@@ -16,6 +19,7 @@ import {
   getBirdDef,
   getLoadout,
   getWorldDef,
+  isBirdOwned,
   loadProgress,
   readStorage,
   saveProgress,
@@ -23,14 +27,19 @@ import {
   writeStorage,
   type BirdCustom,
   type BirdId,
+  type BoxId,
+  type BoxReward,
   type PlayerProgress,
+  type PowerUpId,
   type WorldId,
 } from './catalog';
 import {
   FLAP_VELOCITY,
+  FLOOR,
   H,
   HIT_STOP_DURATION,
   OVER_COOLDOWN,
+  R,
   SHAKE_DURATION,
   W,
   draw,
@@ -44,7 +53,21 @@ import {
 } from './game';
 import './style.css';
 
-type HubTab = 'home' | 'birds' | 'worlds' | 'customise' | 'achievements' | 'settings';
+type HubTab = 'home' | 'birds' | 'worlds' | 'shop' | 'customise' | 'achievements' | 'settings';
+type ShopTab = 'characters' | 'boxes' | 'powerups';
+
+type CrashReport = {
+  score: number;
+  best: number;
+  isNewRecord: boolean;
+  coins: number;
+  collectedCoins: number;
+  completionCoins: number;
+  birdName: string;
+  worldName: string;
+  message: string;
+  imageUrl: string | null;
+};
 
 function BirdPreview({
   birdId,
@@ -110,8 +133,12 @@ function App() {
   const mode = useRef<Mode>('home');
   const [screen, setScreen] = useState<Mode>('home');
   const [tab, setTab] = useState<HubTab>('home');
+  const [shopTab, setShopTab] = useState<ShopTab>('characters');
+  const [boxReward, setBoxReward] = useState<BoxReward | null>(null);
+  const [puReady, setPuReady] = useState<PowerUpId | null>(null);
   const [score, setScore] = useState(0);
-  const [lastCoins, setLastCoins] = useState(0);
+  const [coinToast, setCoinToast] = useState(0);
+  const [crashReport, setCrashReport] = useState<CrashReport | null>(null);
   const [countdown, setCountdown] = useState(3);
   const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
   const progressRef = useRef(progress);
@@ -183,6 +210,9 @@ function App() {
     if (mode.current === 'over' && game.current.overCooldown > 0) return;
     game.current = fresh();
     setScore(0);
+    setCrashReport(null);
+    setCoinToast(0);
+    setPuReady(progressRef.current.equippedPowerUp);
     countdownRef.current = 3;
     setCountdown(3);
     change('ready');
@@ -279,14 +309,48 @@ function App() {
             change('dying');
 
             const prev = progressRef.current;
-            const earned = calculateRunCoins(g.score);
-            setLastCoins(earned);
+            const completionCoins = calculateRunCoins(g.score);
+            const collectedCoins = g.coinsCollected;
+            const earned = completionCoins + collectedCoins;
+            const isNewRecord = g.score > prev.bestScore;
+            const newBest = Math.max(prev.bestScore, g.score);
+            // Render the exact collision frame before capturing the snapshot.
+            c.setTransform(el.width / W, 0, 0, el.height / H, 0, 0);
+            draw(c, g, 'playing', getLoadout(prev));
+            let imageUrl: string | null = null;
+            try {
+              imageUrl = el.toDataURL('image/png');
+            } catch {
+              imageUrl = null;
+            }
+            const birdLabel = getBirdDef(prev.equippedBird).name;
+            const worldLabel = getWorldDef(prev.selectedWorld).name;
+            const message = isNewRecord
+              ? 'New personal best! Soaring higher!'
+              : g.y + R >= FLOOR
+                ? 'CRASH! Too close to the ground!'
+                : g.y - R <= 0
+                  ? 'WHOA! Hit the sky ceiling!'
+                  : 'BONK! Clipped a pipe!';
+            setCrashReport({
+              score: g.score,
+              best: newBest,
+              isNewRecord,
+              coins: earned,
+              collectedCoins,
+              completionCoins,
+              birdName: birdLabel,
+              worldName: worldLabel,
+              message,
+              imageUrl,
+            });
             const next: PlayerProgress = {
               ...prev,
-              bestScore: Math.max(prev.bestScore, g.score),
+              bestScore: newBest,
               gamesPlayed: prev.gamesPlayed + 1,
               totalScore: prev.totalScore + g.score,
               coins: prev.coins + earned,
+              coinsCollectedTotal: prev.coinsCollectedTotal + collectedCoins,
               birdsPlayed: prev.birdsPlayed.includes(prev.equippedBird)
                 ? prev.birdsPlayed
                 : [...prev.birdsPlayed, prev.equippedBird],
@@ -295,9 +359,18 @@ function App() {
                 : [...prev.worldsPlayed, prev.selectedWorld],
             };
             updateProgress(next);
-          } else if (result.scored) {
-            setScore(g.score);
-            sound('score');
+          } else {
+            if (result.coin) {
+              setCoinToast(v => v + 1);
+              sound('score');
+            }
+            if (result.shieldBroken) {
+              sound('flap');
+            }
+            if (result.scored) {
+              setScore(g.score);
+              sound('score');
+            }
           }
         }
       } else if (mode.current === 'dying') {
@@ -325,6 +398,7 @@ function App() {
   const home = () => {
     game.current = fresh();
     setScore(0);
+    setCrashReport(null);
     setTab('home');
     setConfirmReset(false);
     change('home');
@@ -338,11 +412,121 @@ function App() {
   };
 
   const equipBird = (birdId: BirdId) => {
+    const prev = progressRef.current;
     const def = getBirdDef(birdId);
-    if (!def.isUnlocked(progress)) return;
-    const nextCustom = getBirdCustom(progress, birdId);
-    updateProgress({ ...progress, equippedBird: birdId, custom: nextCustom });
+    if (!isBirdOwned(prev, def)) return;
+    const nextCustom = getBirdCustom(prev, birdId);
+    updateProgress({ ...prev, equippedBird: birdId, custom: nextCustom });
     setDraftCustom(nextCustom);
+  };
+
+  const buyBird = (birdId: BirdId) => {
+    const prev = progressRef.current;
+    const def = getBirdDef(birdId);
+    if (isBirdOwned(prev, def) || !def.coinPrice) return;
+    if (prev.coins < def.coinPrice) return;
+    updateProgress({
+      ...prev,
+      coins: prev.coins - def.coinPrice,
+      purchasedBirds: [...prev.purchasedBirds, birdId],
+    });
+  };
+
+  const buyPowerUp = (id: PowerUpId) => {
+    const prev = progressRef.current;
+    const def = POWERUPS.find(p => p.id === id);
+    if (!def || prev.coins < def.price) return;
+    const nextCount = Math.min(99, (prev.powerUps[id] || 0) + 1);
+    updateProgress({
+      ...prev,
+      coins: prev.coins - def.price,
+      powerUps: { ...prev.powerUps, [id]: nextCount },
+      equippedPowerUp: prev.equippedPowerUp ?? id,
+    });
+  };
+
+  const equipPowerUp = (id: PowerUpId) => {
+    const prev = progressRef.current;
+    if ((prev.powerUps[id] || 0) <= 0) return;
+    updateProgress({ ...prev, equippedPowerUp: id });
+  };
+
+  const activatePowerUp = () => {
+    if (mode.current !== 'playing') return;
+    const prev = progressRef.current;
+    const id = puReady;
+    if (!id || (prev.powerUps[id] || 0) <= 0) return;
+    const def = POWERUPS.find(p => p.id === id);
+    if (!def) return;
+    if (id === 'shield') {
+      if (game.current.shieldActive) return;
+      game.current.shieldActive = true;
+    } else {
+      if (game.current.activePowerUp) return;
+      game.current.activePowerUp = { id, remaining: def.duration };
+    }
+    const left = Math.max(0, prev.powerUps[id] - 1);
+    updateProgress({
+      ...prev,
+      powerUps: { ...prev.powerUps, [id]: left },
+      equippedPowerUp: left > 0 ? id : null,
+    });
+    setPuReady(null);
+    sound('score');
+  };
+
+  const openBox = (boxId: BoxId) => {
+    const prev = progressRef.current;
+    const box = MYSTERY_BOXES.find(b => b.id === boxId);
+    if (!box || prev.coins < box.price) return;
+    const roll = Math.random() * 100;
+    const baseCoins = prev.coins - box.price;
+    if (roll < box.coinChance) {
+      const amt = Math.floor(box.coinMin + Math.random() * (box.coinMax - box.coinMin + 1));
+      updateProgress({ ...prev, coins: baseCoins + amt });
+      setBoxReward({ boxName: box.name, kind: 'coins', label: `+${amt} Coins`, detail: 'Added to your balance.' });
+    } else if (roll < box.coinChance + box.powerUpChance) {
+      const pu = POWERUPS[Math.floor(Math.random() * POWERUPS.length)];
+      const nextCount = Math.min(99, (prev.powerUps[pu.id] || 0) + 1);
+      updateProgress({
+        ...prev,
+        coins: baseCoins,
+        powerUps: { ...prev.powerUps, [pu.id]: nextCount },
+      });
+      setBoxReward({ boxName: box.name, kind: 'powerup', label: `${pu.icon} ${pu.name}`, detail: pu.description });
+    } else {
+      const chosenId = box.birdPool[Math.floor(Math.random() * box.birdPool.length)];
+      const bDef = getBirdDef(chosenId);
+      if (isBirdOwned(prev, bDef)) {
+        updateProgress({ ...prev, coins: baseCoins + box.dupCompensation });
+        setBoxReward({
+          boxName: box.name,
+          kind: 'duplicate',
+          label: `Duplicate: ${bDef.name}`,
+          detail: `Compensated with +${box.dupCompensation} coins.`,
+        });
+      } else {
+        updateProgress({
+          ...prev,
+          coins: baseCoins,
+          purchasedBirds: [...prev.purchasedBirds, chosenId],
+        });
+        setBoxReward({ boxName: box.name, kind: 'bird', label: bDef.name, detail: `${bDef.rarity} bird unlocked!` });
+      }
+    }
+  };
+
+  const claimMilestone = (id: string) => {
+    const prev = progressRef.current;
+    const ms = MILESTONES.find(item => item.id === id);
+    if (!ms || prev.claimedMilestones.includes(id)) return;
+    const pr = ms.progress(prev);
+    if (pr.current < pr.target) return;
+    updateProgress({
+      ...prev,
+      coins: prev.coins + ms.reward,
+      claimedMilestones: [...prev.claimedMilestones, id],
+    });
   };
 
   const selectWorld = (worldId: WorldId) => {
@@ -370,31 +554,45 @@ function App() {
     const freshProg = defaultProgress(0);
     updateProgress(freshProg);
     setDraftCustom({ ...DEFAULT_CUSTOM });
-    setLastCoins(0);
+    setCrashReport(null);
     setConfirmReset(false);
   };
 
+  const downloadCrashImage = () => {
+    if (!crashReport?.imageUrl) return;
+    try {
+      const link = document.createElement('a');
+      link.href = crashReport.imageUrl;
+      link.download = `flappyverse-crash-score-${crashReport.score}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch { /* download may be blocked */ }
+  };
+
   const claimMission = (id: string) => {
+    const prev = progressRef.current;
     const m = MISSIONS.find(item => item.id === id);
-    if (!m || progress.claimedMissions.includes(id)) return;
-    const pr = m.progress(progress);
+    if (!m || prev.claimedMissions.includes(id)) return;
+    const pr = m.progress(prev);
     if (pr.current < pr.target) return;
     updateProgress({
-      ...progress,
-      coins: progress.coins + m.reward,
-      claimedMissions: [...progress.claimedMissions, id],
+      ...prev,
+      coins: prev.coins + m.reward,
+      claimedMissions: [...prev.claimedMissions, id],
     });
   };
 
   const claimAchievement = (id: string) => {
+    const prev = progressRef.current;
     const a = ACHIEVEMENTS.find(item => item.id === id);
-    if (!a || progress.claimedAchievements.includes(id)) return;
-    const pr = a.progress(progress);
+    if (!a || prev.claimedAchievements.includes(id)) return;
+    const pr = a.progress(prev);
     if (pr.current < pr.target) return;
     updateProgress({
-      ...progress,
-      coins: progress.coins + a.reward,
-      claimedAchievements: [...progress.claimedAchievements, id],
+      ...prev,
+      coins: prev.coins + a.reward,
+      claimedAchievements: [...prev.claimedAchievements, id],
     });
   };
 
@@ -406,7 +604,9 @@ function App() {
       <header>
         <strong>FLAPPYVERSE</strong>
         <div className="header-right">
-          <span className="coin-pill" aria-label={`${progress.coins} coins`}>◈ {progress.coins}</span>
+          {screen === 'home' && (tab === 'home' || tab === 'shop') && (
+            <span className="coin-pill" aria-label={`${progress.coins} coins`}>◈ {progress.coins}</span>
+          )}
           <button className="small" onClick={toggleMute} aria-label={muted ? 'Enable sound' : 'Mute sound'}>
             {muted ? 'Sound off' : 'Sound on'}
           </button>
@@ -426,6 +626,16 @@ function App() {
         {screen === 'playing' && (
           <>
             <div className="score">{score}</div>
+            {coinToast > 0 && <div className="coin-toast">◈ {coinToast}</div>}
+            {puReady && (
+              <button
+                className="pu-btn"
+                onPointerDown={e => { e.stopPropagation(); e.preventDefault(); activatePowerUp(); }}
+                aria-label="Activate power-up"
+              >
+                {POWERUPS.find(p => p.id === puReady)?.icon}
+              </button>
+            )}
             <button className="pause" onClick={pause} aria-label="Pause">Ⅱ</button>
           </>
         )}
@@ -471,11 +681,12 @@ function App() {
               <button className="play-btn" onClick={start}>Play</button>
 
               <nav className="hub-nav" aria-label="Game Hub">
+                <button className="nav-btn" onClick={() => setTab('shop')}>Shop</button>
                 <button className="nav-btn" onClick={() => setTab('birds')}>Birds</button>
                 <button className="nav-btn" onClick={() => setTab('worlds')}>Worlds</button>
-                <button className="nav-btn" onClick={openCustomise}>Customise</button>
-                <button className="nav-btn" onClick={() => setTab('achievements')}>Badges</button>
-                <button className="nav-btn" onClick={() => setTab('settings')}>Settings</button>
+                <button className="nav-btn" onClick={openCustomise}>Style</button>
+                <button className="nav-btn" onClick={() => setTab('achievements')}>Goals</button>
+                <button className="nav-btn" onClick={() => setTab('settings')}>⚙</button>
               </nav>
             </div>
           </div>
@@ -487,15 +698,99 @@ function App() {
               <div className="hub-panel-head">
                 <button className="small secondary back-btn" onClick={() => setTab('home')}>← Back</button>
                 <h2>
+                  {tab === 'shop' && 'Shop'}
                   {tab === 'birds' && 'Birds'}
                   {tab === 'worlds' && 'Worlds'}
                   {tab === 'customise' && 'Customise'}
-                  {tab === 'achievements' && 'Achievements'}
+                  {tab === 'achievements' && 'Goals'}
                   {tab === 'settings' && 'Settings'}
                 </h2>
               </div>
 
               <div className="hub-scroll">
+                {tab === 'shop' && (
+                  <div className="item-list">
+                    <div className="shop-subtabs">
+                      <button className={`small ${shopTab === 'characters' ? '' : 'secondary'}`} onClick={() => setShopTab('characters')}>Birds</button>
+                      <button className={`small ${shopTab === 'boxes' ? '' : 'secondary'}`} onClick={() => setShopTab('boxes')}>Boxes</button>
+                      <button className={`small ${shopTab === 'powerups' ? '' : 'secondary'}`} onClick={() => setShopTab('powerups')}>Power-ups</button>
+                    </div>
+
+                    {boxReward && shopTab === 'boxes' && (
+                      <div className="reward-reveal">
+                        <strong>{boxReward.boxName}: {boxReward.label}</strong>
+                        <p>{boxReward.detail}</p>
+                        <button className="small secondary" onClick={() => setBoxReward(null)}>OK</button>
+                      </div>
+                    )}
+
+                    {shopTab === 'characters' && BIRDS.filter(b => b.coinPrice).map(b => {
+                      const owned = isBirdOwned(progress, b);
+                      const canAfford = progress.coins >= (b.coinPrice ?? 0);
+                      return (
+                        <div key={b.id} className={`item-card ${owned ? 'active' : ''}`}>
+                          <BirdPreview birdId={b.id} custom={getBirdCustom(progress, b.id)} size={50} />
+                          <div className="item-meta">
+                            <div className="title-line">
+                              <strong>{b.name}</strong>
+                              <span className={`rarity rarity-${b.rarity.toLowerCase()}`}>{b.rarity}</span>
+                            </div>
+                            <p>{b.description}</p>
+                          </div>
+                          {owned ? (
+                            <span className="claimed-tag">Owned</span>
+                          ) : (
+                            <button className="small" disabled={!canAfford} onClick={() => buyBird(b.id)}>
+                              ◈ {b.coinPrice}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {shopTab === 'boxes' && MYSTERY_BOXES.map(box => {
+                      const canAfford = progress.coins >= box.price;
+                      return (
+                        <div key={box.id} className={`item-card box-card box-${box.id}`}>
+                          <div className="item-meta">
+                            <strong>{box.name}</strong>
+                            <p>{box.description}</p>
+                            <p className="odds-line">
+                              Coins {box.coinChance}% · Power-up {box.powerUpChance}% · Bird {box.birdChance}%
+                            </p>
+                          </div>
+                          <button className="small" disabled={!canAfford} onClick={() => openBox(box.id)}>
+                            ◈ {box.price}
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {shopTab === 'powerups' && POWERUPS.map(pu => {
+                      const count = progress.powerUps[pu.id] || 0;
+                      const equipped = progress.equippedPowerUp === pu.id;
+                      const canAfford = progress.coins >= pu.price;
+                      return (
+                        <div key={pu.id} className={`item-card ${equipped ? 'active' : ''}`}>
+                          <div className="badge-icon">{pu.icon}</div>
+                          <div className="item-meta">
+                            <strong>{pu.name} (×{count})</strong>
+                            <p>{pu.description}</p>
+                          </div>
+                          <div className="pu-actions">
+                            <button className="small" disabled={!canAfford} onClick={() => buyPowerUp(pu.id)}>◈ {pu.price}</button>
+                            {count > 0 && (
+                              <button className={`small ${equipped ? 'secondary' : ''}`} disabled={equipped} onClick={() => equipPowerUp(pu.id)}>
+                                {equipped ? 'Ready' : 'Equip'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {tab === 'birds' && (
                   <div className="item-list">
                     <div className="showcase-box">
@@ -511,7 +806,7 @@ function App() {
                       </div>
                     </div>
                     {BIRDS.map(b => {
-                      const unlocked = b.isUnlocked(progress);
+                      const unlocked = isBirdOwned(progress, b);
                       const equipped = progress.equippedBird === b.id;
                       return (
                         <div key={b.id} className={`item-card ${equipped ? 'active' : ''} ${unlocked ? '' : 'locked'}`}>
@@ -649,6 +944,31 @@ function App() {
 
                 {tab === 'achievements' && (
                   <div className="item-list">
+                    <div className="section-label">Milestones</div>
+                    {MILESTONES.map(ms => {
+                      const pr = ms.progress(progress);
+                      const done = pr.current >= pr.target;
+                      const claimed = progress.claimedMilestones.includes(ms.id);
+                      const pct = Math.round((pr.current / pr.target) * 100);
+                      return (
+                        <div key={ms.id} className={`item-card badge-card ${done ? 'active' : ''}`}>
+                          <div className="badge-icon">{claimed ? '✓' : done ? '◈' : '◇'}</div>
+                          <div className="item-meta">
+                            <strong>{ms.title}</strong>
+                            <p>{ms.description}</p>
+                            <div className="bar"><div className="bar-fill" style={{ width: `${pct}%` }} /></div>
+                          </div>
+                          {claimed ? (
+                            <span className="claimed-tag">Claimed</span>
+                          ) : done ? (
+                            <button className="small claim-btn" onClick={() => claimMilestone(ms.id)}>+{ms.reward}</button>
+                          ) : (
+                            <span className="badge-count">{pr.current}/{pr.target}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+
                     <div className="section-label">Missions</div>
                     {MISSIONS.map(m => {
                       const pr = m.progress(progress);
@@ -749,18 +1069,41 @@ function App() {
         )}
 
         {screen === 'over' && (
-          <div className="overlay">
-            <div className="panel">
-              <h2>Game Over</h2>
-              <div className="stat-row">
-                <div className="stat-box"><span>Score</span><strong>{score}</strong></div>
-                <div className="stat-box"><span>Best</span><strong>{progress.bestScore}</strong></div>
+          <div className="overlay hub-modal-overlay">
+            <div className="panel crash-panel">
+              <div className="crash-head">
+                <h2>Crash Report</h2>
+                {crashReport?.isNewRecord && <span className="new-record-badge">NEW BEST</span>}
               </div>
-              <div className="reward-pill">◈ +{lastCoins} coins earned</div>
+              {crashReport?.imageUrl && (
+                <div className="crash-snapshot-frame">
+                  <img
+                    src={crashReport.imageUrl}
+                    alt="Crash moment snapshot"
+                    className="crash-snapshot"
+                  />
+                </div>
+              )}
+              {crashReport && <p className="crash-msg">{crashReport.message}</p>}
+              <div className="stat-row">
+                <div className="stat-box"><span>Score</span><strong>{crashReport?.score ?? score}</strong></div>
+                <div className="stat-box"><span>Best</span><strong>{crashReport?.best ?? progress.bestScore}</strong></div>
+              </div>
+              <div className="crash-meta">
+                <span>Pipes: <strong>{crashReport?.score ?? score}</strong></span>
+                <span>Coins: <strong>◈ +{crashReport?.coins ?? 0}</strong></span>
+                <span>Bird: <strong>{crashReport?.birdName ?? equippedBird.name}</strong></span>
+                <span>World: <strong>{crashReport?.worldName ?? selectedWorld.name}</strong></span>
+              </div>
               <div className="actions">
                 <button onClick={start}>Retry</button>
                 <button className="secondary" onClick={home}>Hub</button>
               </div>
+              {crashReport?.imageUrl && (
+                <button className="small secondary save-shot-btn" onClick={downloadCrashImage}>
+                  Save Crash Image
+                </button>
+              )}
             </div>
           </div>
         )}
